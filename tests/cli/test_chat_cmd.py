@@ -343,6 +343,65 @@ class TestVoiceInput:
 
 
 class TestChatAgents:
+    def test_identity_switch_preserves_history_and_updates_prompt(self) -> None:
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        captured_messages = []
+        responses = iter(["First reply.", "Second reply.", "Third reply."])
+
+        def generate(messages, **kwargs):
+            captured_messages.append(list(messages))
+            return {"content": next(responses)}
+
+        engine.generate.side_effect = generate
+        config = JarvisConfig()
+        config.intelligence.default_model = "test-model"
+        config.agent.context_from_memory = False
+
+        with (
+            patch("openjarvis.cli.chat_cmd.load_config", return_value=config),
+            patch("openjarvis.engine.get_engine", return_value=("mock", engine)),
+            patch("openjarvis.intelligence.register_builtin_models"),
+            patch("openjarvis.memory.build_memory_service", return_value=None),
+        ):
+            result = CliRunner().invoke(
+                chat,
+                ["--model", "test-model"],
+                input=(
+                    "first question\n/identity sunday\nsecond question\n"
+                    "/identity jarvis\nthird question\n/quit\n"
+                ),
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "Identity switched to SUNDAY." in result.output
+        first_messages, second_messages, third_messages = captured_messages
+        assert "J.A.R.V.I.S." in first_messages[0].content
+        assert "S.U.N.D.A.Y." in second_messages[0].content
+        assert "J.A.R.V.I.S." not in second_messages[0].content
+        assert "J.A.R.V.I.S." in third_messages[0].content
+        assert "S.U.N.D.A.Y." not in third_messages[0].content
+        assert (
+            "If asked who or what you are, identify yourself as OpenJarvis."
+            not in first_messages[0].content
+        )
+        assert [message.content for message in second_messages[1:]] == [
+            "first question",
+            "Sir, First reply.",
+            "second question",
+        ]
+        assert [message.content for message in third_messages[1:]] == [
+            "first question",
+            "Sir, First reply.",
+            "second question",
+            "Sir, Second reply.",
+            "third question",
+        ]
+        assert "Sir, First reply." in result.output
+        assert "Sir, Second reply." in result.output
+        assert "Sir, Third reply." in result.output
+
+
     def test_direct_chat_injects_auto_memory_facts(self, tmp_path) -> None:
         facts_path = tmp_path / "facts.jsonl"
         LocalFactStore(facts_path).add(

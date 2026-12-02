@@ -401,7 +401,20 @@ def chat(
 
         memory_backend = _get_memory_backend(config)
 
-    # Conversation state
+    # Conversation state. Identity is session-scoped: it overlays the prompt
+    # without mutating the user's global configuration or rebuilding the agent.
+    from openjarvis.identity import (
+        DEFAULT_OPENJARVIS_SYSTEM_PROMPT,
+        build_identity_prompt,
+        ensure_sir_honorific,
+        normalize_identity,
+    )
+
+    identity = "jarvis"
+    strip_default_identity = (
+        not system_prompt
+        and config.agent.default_system_prompt == DEFAULT_OPENJARVIS_SYSTEM_PROMPT
+    )
     if not system_prompt:
         from openjarvis.prompt.builder import SystemPromptBuilder
 
@@ -410,7 +423,14 @@ def chat(
             memory_files_config=effective_mf,
             system_prompt_config=config.system_prompt,
         )
-        system_prompt = builder.build()
+        base_system_prompt = builder.build()
+    else:
+        base_system_prompt = system_prompt
+    system_prompt = build_identity_prompt(
+        base_system_prompt,
+        identity,
+        strip_default_identity=strip_default_identity,
+    )
 
     history: List[Message] = []
     if system_prompt:
@@ -471,6 +491,7 @@ def chat(
                 "  /model        — show model info\n"
                 "  /runtime      — Ollama context + GPU offload for this session\n"
                 "  /history      — show conversation\n"
+                "  /identity [jarvis|sunday] — show or switch identity\n"
                 "  /help         — this message"
             )
             continue
@@ -482,6 +503,30 @@ def chat(
                     role_str = msg.role if isinstance(msg.role, str) else msg.role.value
                     role = role_str.upper()
                     console.print(f"[bold]{role}:[/bold] {msg.content[:200]}")
+            continue
+
+        elif cmd == "/identity" or cmd.startswith("/identity "):
+            parts = user_input.split(maxsplit=1)
+            if len(parts) == 1:
+                console.print(f"[cyan]Current identity: {identity.upper()}[/cyan]")
+            else:
+                try:
+                    identity = normalize_identity(parts[1])
+                except ValueError as exc:
+                    console.print(f"[yellow]{exc}[/yellow]")
+                    continue
+                system_prompt = build_identity_prompt(
+                    base_system_prompt,
+                    identity,
+                    strip_default_identity=strip_default_identity,
+                )
+                if history and history[0].role == Role.SYSTEM:
+                    history[0] = Message(role=Role.SYSTEM, content=system_prompt)
+                else:
+                    history.insert(0, Message(role=Role.SYSTEM, content=system_prompt))
+                console.print(
+                    f"[green]Identity switched to {identity.upper()}.[/green]"
+                )
             continue
 
         # Add user message
@@ -527,6 +572,13 @@ def chat(
                 from openjarvis.agents._stubs import AgentContext
 
                 agent_context = AgentContext()
+                agent_context.conversation.add(
+                    Message(
+                        role=Role.SYSTEM,
+                        content=system_prompt,
+                        metadata={"openjarvis_identity_prompt": True},
+                    )
+                )
                 if agent_context_message is not None:
                     agent_context.conversation.add(agent_context_message)
                 for msg in history[:-1]:
@@ -548,6 +600,7 @@ def chat(
                     else str(result)
                 )
 
+            content = ensure_sir_honorific(content)
             history.append(Message(role=Role.ASSISTANT, content=content))
             console.print()
             console.print(Markdown(content))
